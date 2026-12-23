@@ -55,22 +55,22 @@ def dump(doc: Document):
     if isinstance(doc, Mapping | MappingTransaction):
         res = {}
         for name, value in entries(doc):
-            if isinstance(value, Document | DocumentTransaction):
-                value = dump(value)
+            if isinstance(value, Text | TextTransaction):
+                value = str(value)
             elif isinstance(value, Counter | CounterTransaction):
                 value = value.get()
-            elif isinstance(value, Text | TextTransaction):
-                value = str(value)
+            elif isinstance(value, Document | DocumentTransaction):
+                value = dump(value)
             res[name] = value
     else:  # sequence
         res = []
         for value in doc:
-            if isinstance(value, Document | DocumentTransaction):
-                value = dump(value)
-            elif isinstance(value, Counter | CounterTransaction):
+            if isinstance(value, Counter | CounterTransaction):
                 value = value.get()
             elif isinstance(value, Text | TextTransaction):
                 value = str(value)
+            elif isinstance(value, Document | DocumentTransaction):
+                value = dump(value)
             res.append(value)
 
     return res

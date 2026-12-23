@@ -853,6 +853,13 @@ impl TextTransaction {
             tx.splice_text(super_.obj_id.clone(), index, 1, "").map_err(AutomergeError::AutomergeError)
         }}
     }
+
+    fn __str__(mut slf: PyRefMut<'_, Self>) -> PyResult<String> {
+        let super_ = slf.as_mut();
+        with_transaction! {super_, |tx| {
+            tx.text(super_.obj_id.clone()).map_err(AutomergeError::AutomergeError)
+        }}
+    }
 }
 
 macro_rules! match_value {
