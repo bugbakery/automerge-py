@@ -2,32 +2,8 @@
 import automerge
 import json
 
-def dump(doc: automerge.Document):
-    if isinstance(doc, automerge.Mapping):
-        res = {}
-        for name, value in automerge.entries(doc):
-            if isinstance(value, automerge.Document):
-                value = dump(value)
-            elif isinstance(value, automerge.Counter):
-                value = value.get()
-            elif isinstance(value, automerge.Text):
-                value = str(value)
-            res[name] = value
-    else: # sequence
-        res = []
-        for value in doc:
-            if isinstance(value, automerge.Document):
-                value = dump(value)
-            elif isinstance(value, automerge.Counter):
-                value = value.get()
-            elif isinstance(value, automerge.Text):
-                value = str(value)
-            res.append(value)
-
-    return res
-
 def dd(doc):
-    print(json.dumps(dump(doc), indent=4))
+    print(json.dumps(automerge.dump(doc), indent=4))
 
 doc = automerge.init()
 
@@ -37,6 +13,8 @@ with automerge.transaction(doc) as d:
     d.riea = [1,2,3,4,5]
     d.riea[:1] = [1,2,34]
     d.riea[::3] = [1,2,34]
+
+    dd(d)
 
 
 
@@ -48,6 +26,7 @@ dd(doc)
 
 
 with automerge.transaction(doc) as d:
+
     d.hello.hello[0] = False # = {"hello": [{"a":1, "2":3}]}
 
     # d.riea.insert(1, 3)
@@ -105,6 +84,9 @@ dd(doc_b)
 automerge.merge(doc_a, doc_b)
 
 dd(doc_a)
+
+with automerge.transaction(doc_a) as d:
+    dd(d)
 
 from typing import Dict, List
 

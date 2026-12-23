@@ -23,6 +23,7 @@ type AutomergeDocument = Arc<Mutex<Option<Automerge>>>;
 // Each instance can refere to one of the Maps or Lists inside the Document
 // It provides access to the items or properties of that List or Map
 #[pyclass(subclass)]
+#[derive(Clone)]
 pub struct Document {
     obj_id: ObjId,
     automerge: AutomergeDocument,
@@ -291,6 +292,51 @@ impl EntriesIterator {
     }
 }
 
+macro_rules! with_transaction {
+    ($self:ident, |$tx:ident| $func:tt) => {{
+        let mut tx = $self.transaction.lock().unwrap();
+        let tx = tx.as_mut().ok_or(AutomergeError::ReusedTransaction)?;
+        Result::<_, PyErr>::Ok(tx.with_transaction_mut(|tx| {
+            let $tx = tx.as_mut().unwrap();
+            Result::<_, PyErr>::Ok($func?)
+        })?)
+    }};
+}
+
+#[pyclass]
+pub struct EntriesTransactionIterator {
+    automerge: AutomergeDocument,
+    transaction: Arc<Mutex<TransactionHolder>>,
+    obj_id: ObjId,
+    commit_message: Option<String>,
+    keys: std::vec::IntoIter<String>,
+}
+
+#[pymethods]
+impl EntriesTransactionIterator {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(
+        mut slf: PyRefMut<'_, Self>,
+        py: Python<'_>,
+    ) -> PyResult<Option<(String, PyObject)>> {
+        let key = slf.keys.next();
+        Ok(match key {
+            Some(key) => {
+                let value = with_transaction! {slf, |doc| {
+                    PyResult::Ok(read_value(py, doc, slf.obj_id.clone(), &key, |ty, obj_id| {
+                        Ok(DocumentTransaction::for_subfield(py, slf.automerge.clone(), slf.transaction.clone(), ty, obj_id, slf.commit_message.clone())?.into_py(py))
+                    }, Option::<fn() -> _>::None)?)
+                }}?;
+                Some((key, value))
+            }
+            None => None,
+        })
+    }
+}
+
 // We need use a standalone function, because pyo3 does not support returning
 // a subclass from the constructor
 // and manually overriding __new__ does not seem to be supported
@@ -301,9 +347,38 @@ pub fn init(py: Python<'_>, _ignore: Option<&PyAny>) -> PyResult<PyObject> {
     Document::from_doc(py, Automerge::new())
 }
 
+#[derive(FromPyObject)]
+enum DocumentOrTransaction {
+    Document(Document),
+    Transaction(DocumentTransaction),
+}
+
+enum EntriesIter {
+    Document(EntriesIterator),
+    Transaction(EntriesTransactionIterator),
+}
+
+impl IntoPy<PyObject> for EntriesIter {
+    fn into_py(self, py: Python<'_>) -> PyObject {
+        match self {
+            Self::Document(doc) => doc.into_py(py),
+            Self::Transaction(tx) => tx.into_py(py),
+        }
+    }
+}
+
+#[pyfunction(name = "entries")]
+pub fn entries_erased(doc: DocumentOrTransaction) -> PyResult<EntriesIter> {
+    Ok(match doc {
+        DocumentOrTransaction::Document(mut doc) => EntriesIter::Document(entries(&mut doc)?),
+        DocumentOrTransaction::Transaction(mut doc) => {
+            EntriesIter::Transaction(entries_for_transaction(&mut doc)?)
+        }
+    })
+}
+
 // TODO(robin): check for Sequence. Currently returns empty iterator for sequence
 // TODO(robin): is there a way to not read all the keys at once?
-#[pyfunction]
 pub fn entries(document: &mut Document) -> PyResult<EntriesIterator> {
     let keys = with_doc! {document, |doc| {
         doc.keys(document.obj_id.clone()).collect::<Vec<_>>()
@@ -312,6 +387,21 @@ pub fn entries(document: &mut Document) -> PyResult<EntriesIterator> {
         keys: keys.into_iter(),
         obj_id: document.obj_id.clone(),
         automerge: document.automerge.clone(),
+    })
+}
+
+pub fn entries_for_transaction(
+    document: &mut DocumentTransaction,
+) -> PyResult<EntriesTransactionIterator> {
+    let keys: Vec<_> = with_transaction! {document, |tx| {
+        PyResult::Ok(tx.keys(document.obj_id.clone()).collect::<Vec<_>>())
+    }}?;
+    Ok(EntriesTransactionIterator {
+        keys: keys.into_iter(),
+        obj_id: document.obj_id.clone(),
+        transaction: document.transaction.clone(),
+        automerge: document.automerge.clone(),
+        commit_message: document.commit_message.clone(),
     })
 }
 
@@ -416,17 +506,6 @@ impl DocumentTransaction {
     fn __str__(&self) -> String {
         format!("{:?}", self)
     }
-}
-
-macro_rules! with_transaction {
-    ($self:ident, |$tx:ident| $func:tt) => {
-        let mut tx = $self.transaction.lock().unwrap();
-        let tx = tx.as_mut().ok_or(AutomergeError::ReusedTransaction)?;
-        Ok(tx.with_transaction_mut(|tx| {
-            let $tx = tx.as_mut().unwrap();
-            Result::<_, PyErr>::Ok($func?)
-        })?)
-    };
 }
 
 #[pymethods]
@@ -980,7 +1059,7 @@ pub fn load(py: Python<'_>, bytes: &PyBytes) -> PyResult<PyObject> {
 enum OnPartialLoad {
     Ignore,
     #[default]
-    Error
+    Error,
 }
 
 #[pymethods]
@@ -990,7 +1069,6 @@ impl OnPartialLoad {
         Self::default()
     }
 }
-
 
 impl Into<automerge::OnPartialLoad> for OnPartialLoad {
     fn into(self) -> automerge::OnPartialLoad {
@@ -1006,7 +1084,7 @@ impl Into<automerge::OnPartialLoad> for OnPartialLoad {
 enum VerificationMode {
     #[default]
     Check,
-    DontCheck
+    DontCheck,
 }
 
 #[pymethods]
@@ -1032,7 +1110,7 @@ struct LoadOptions {
     #[pyo3(get, set)]
     on_partial_load: OnPartialLoad,
     #[pyo3(get, set)]
-    verification_mode: VerificationMode
+    verification_mode: VerificationMode,
 }
 
 #[pymethods]
@@ -1052,8 +1130,13 @@ impl Into<automerge::LoadOptions<'static>> for LoadOptions {
 }
 
 #[pyfunction]
-pub fn load_with_options(py: Python<'_>, bytes: &PyBytes, options: LoadOptions) -> PyResult<PyObject> {
-    let new_doc = Automerge::load_with_options(bytes.as_bytes(), options.into()).map_err(AutomergeError::AutomergeError)?;
+pub fn load_with_options(
+    py: Python<'_>,
+    bytes: &PyBytes,
+    options: LoadOptions,
+) -> PyResult<PyObject> {
+    let new_doc = Automerge::load_with_options(bytes.as_bytes(), options.into())
+        .map_err(AutomergeError::AutomergeError)?;
     Document::from_doc(py, new_doc)
 }
 
@@ -1173,12 +1256,16 @@ fn _backend(_py: Python, m: &PyModule) -> PyResult<()> {
     m.add_class::<SequenceTransaction>()?;
     m.add_class::<Change>()?;
     m.add_class::<Text>()?;
+    m.add_class::<TextTransaction>()?;
     m.add_class::<Counter>()?;
+    m.add_class::<CounterTransaction>()?;
     m.add_class::<LoadOptions>()?;
     m.add_class::<OnPartialLoad>()?;
     m.add_class::<VerificationMode>()?;
     m.add_function(wrap_pyfunction!(transaction, m)?)?;
-    m.add_function(wrap_pyfunction!(entries, m)?)?;
+    m.add_function(wrap_pyfunction!(entries_erased, m)?)?;
+    // m.add_function(wrap_pyfunction!(entries, m)?)?;
+    // m.add_function(wrap_pyfunction!(entries_for_transaction, m)?)?;
     m.add_function(wrap_pyfunction!(init, m)?)?;
     m.add_function(wrap_pyfunction!(fork, m)?)?;
     m.add_function(wrap_pyfunction!(merge, m)?)?;
