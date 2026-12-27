@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, self-hosted]
+        os: [ubuntu-latest, warp-macos-26-arm64-6x]
         pyver: [cp38, cp39, cp310, cp311]
 
     steps:
@@ -29,7 +29,7 @@ jobs:
       - run: |
           rustup target add aarch64-apple-darwin
           rustup target add x86_64-apple-darwin
-        if: matrix.os == 'macos-latest'
+        if: matrix.os == 'warp-macos-26-arm64-6x'
 
       - name: Build wheels
         uses: pypa/cibuildwheel@v2.12.3
