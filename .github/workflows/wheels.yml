@@ -48,7 +48,7 @@ jobs:
           CIBW_BUILD_VERBOSITY: 1
           CIBW_ENVIRONMENT: 'PATH="$HOME/.cargo/bin:$PATH" CARGO_TERM_COLOR="always"'
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           path: ./wheelhouse/*.whl
 
@@ -76,7 +76,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: artifact
           path: dist
           merge-multiple: true
 
